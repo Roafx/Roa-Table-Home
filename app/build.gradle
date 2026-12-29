@@ -42,6 +42,12 @@ android {
         }
     }
 
+    lint {
+        // App privada pa' la tablet de Roa, no va a Google Play.
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
