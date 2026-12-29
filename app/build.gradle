@@ -15,9 +15,27 @@ android {
         versionName "4.0"
     }
 
+    signingConfigs {
+        roa {
+            // Firma fija de Roa: la clave vive en los secrets de GitHub,
+            // nunca en el repo. Asi cada version monta encima de la anterior.
+            def ks = System.getenv("KEYSTORE_FILE")
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias "roa"
+                keyPassword System.getenv("KEYSTORE_PASSWORD")
+                storeType "PKCS12"
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
+            if (System.getenv("KEYSTORE_FILE")) {
+                signingConfig signingConfigs.roa
+            }
         }
         debug {
             minifyEnabled false
