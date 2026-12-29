@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -23,11 +26,38 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Compilar APK (debug)
-        run: gradle assembleDebug --stacktrace
+      - name: Preparar la firma fija de Roa
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/roa-tablet.p12"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/roa-tablet.p12" >> "$GITHUB_ENV"
+
+      - name: Compilar APK firmado
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: gradle assembleRelease --stacktrace
+
+      - name: Nombrar el APK
+        run: cp app/build/outputs/apk/release/app-release.apk roa-tablet-home.apk
 
       - name: Subir el APK
         uses: actions/upload-artifact@v4
         with:
           name: roa-tablet-home-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: roa-tablet-home.apk
+
+      - name: Leer la version de la app
+        id: version
+        run: |
+          CODE=$(grep -oE 'versionCode [0-9]+' app/build.gradle | grep -oE '[0-9]+')
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "tag=v$CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Publicar Release con el APK (para el update en linea)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Roa Tablet Home ${{ steps.version.outputs.tag }}
+          files: roa-tablet-home.apk
+          fail_on_unmatched_files: true
