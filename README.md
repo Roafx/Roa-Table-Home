@@ -1,9 +1,74 @@
-# Roa Tablet Home v2
+# Roa Tablet Home v3
 
 La pantalla principal propia de Roa para su **Samsung Galaxy Tab A 10.5
 (SM-T597P, Android 10)**: negro y dorado futurista estilo ROA BARBER, con
 núcleo/visor de IA y asistente Remy por voz en **modo llamada continuo**,
 como el Roa Stick AI pero en la tablet (que sí tiene micrófono y bocina).
+
+## Qué trae la v3 (nuevo)
+
+- **Idiomas español e inglés**: toda la interfaz y Remy (escucha, habla y
+  responde en el idioma elegido; comandos de voz en ambos). Se cambia en
+  **Ajustes** o por voz: "habla inglés" / "speak Spanish". Español por
+  defecto, queda guardado.
+- **Temas**: **Negro y dorado** futurista (el de siempre) y **Azul neón**
+  tecnológico, cada uno en **Oscuro** o **Claro**. Aplica a toda la
+  pantalla: fondo, textos, botones, visor de Remy, Notas y Ajustes. Se
+  aplica al instante y queda guardado. Por voz: "pon el tema azul",
+  "modo claro", "modo oscuro", "dark mode", "light mode".
+- **Botón ⚙ Ajustes** visible arriba a la derecha: idioma, tema,
+  claro/oscuro, clave de OpenAI, saludo al abrir, probar voz y
+  **Actualizaciones**.
+- **Actualizaciones en línea**: en Ajustes > Actualizaciones ves tu
+  versión instalada y tocas **Buscar actualización**. Si hay una versión
+  nueva publicada en GitHub, aparece **Descargar e instalar**: se baja
+  dentro de la app con progreso y Android te pide confirmar. Se instala
+  encima, sin perder notas ni clave, y sin buscar el APK a mano ni por
+  correo. También por voz: "busca actualización" / "check for updates".
+  - **Paso que falta para que responda**: la app consulta la API pública
+    de GitHub (`Roafx/Roa-Table-Home`, constante `GITHUB_REPO` arriba en
+    `MainActivity.kt`). Si el repo es **privado**, GitHub responde 404 y
+    la app dice "no se pudo revisar". Para que el update en línea
+    funcione, el repo debe hacerse **público** (o cambiar la constante a
+    un repo/URL pública). Sin tokens en el código, a propósito.
+  - Cada push a `main` compila y publica una **Release automática** con
+    tag `v<versionCode>` y el APK como asset (ver `build.yml.txt`; el
+    workflow real `.github/workflows/build.yml` debe tener ese contenido,
+    con permiso `contents: write`). Si se sube código sin subir el
+    `versionCode`, la Release de ese tag se actualiza pero la app no lo
+    verá como versión nueva: **subir versionCode en cada versión**.
+  - La primera vez, Android puede pedir permitir que Roa Tablet Home
+    instale actualizaciones: la app te abre ese permiso.
+
+- **Pantalla de espera**: si no tocas la app por unos minutos (Ajustes:
+  apagada, 1, 2, 3, 5 o 10 min; por defecto 3), entra una pantalla bonita
+  con el tema elegido: ROA BARBER, el visor de Remy tranquilo, hora
+  grande, fecha y clima. Tocas la pantalla y vuelve. Nunca entra en
+  llamada. Sin precios en pantalla.
+- **Contador de clientes del día**: botón **Clientes** con **+1 cliente**
+  (monto opcional que pones tú, nunca precargado), total de clientes y
+  total ganado hoy, e historial por día guardado en la tablet. Al cambiar
+  el día, hoy empieza en cero solo y el historial se queda. Por voz:
+  "suma un cliente" (puedes decir el monto: "suma un cliente de 40"),
+  "cuántos clientes llevo hoy", "cuánto llevo hoy". Remy confirma
+  hablando. Sin precios de servicios en pantalla.
+
+- **Clientes con su corte guardado**: lista persistente nombre + corte/notas
+  que pone Roa, agregar/buscar/ver/borrar con confirmación (botón
+  **Clientes** > Mis clientes y su corte). Por voz: "guarda el cliente
+  Juan, corte fade", "qué corte tiene Juan", "muéstrame mis clientes".
+- **Recordatorios con alarma**: por voz ("recuérdame a las 3 que...",
+  "en 20 minutos...") o en pantalla (Clientes > ⏰ Recordatorios, o
+  Ajustes > Recordatorios). A la hora, Remy avisa **hablando** y en
+  pantalla, con notificación con sonido. Lista de pendientes, borrar con
+  confirmación, guardados persistentes, alarma con `AlarmManager`
+  (exacta si el sistema lo permite; en Android 12+ Ajustes guía el
+  permiso de alarma exacta).
+  - **Límite honesto**: con la app abierta funciona completo. Con la app
+    cerrada o la tablet dormida, Android moderno puede bloquear que la
+    app se abra sola hablando; en ese caso llega la **notificación con
+    sonido** y al tocarla Remy lo dice. En la Tab A con Android 10
+    normalmente sí abre.
 
 ## Qué trae la v2
 
@@ -84,7 +149,7 @@ chat ni la subas al repo.
 - Kotlin, una sola Activity, sin AndroidX ni dependencias externas.
 - `minSdk 26`, `targetSdk 29` (Android 10, el de la tablet),
   `compileSdk 34`, Gradle 8.7, AGP 8.5.2, JDK 17 en Actions.
-- `versionCode 2`, `versionName "2.0"`.
+- `versionCode 3`, `versionName "3.0"`.
 - Voz: reconocimiento en español (`es-US`), respuesta con `gpt-4o-mini`,
   lectura con TextToSpeech en español. En modo llamada el micrófono se
   cierra mientras Remy habla y al salir de la app se cuelga solo.

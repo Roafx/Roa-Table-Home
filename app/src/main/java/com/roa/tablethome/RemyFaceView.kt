@@ -40,11 +40,24 @@ class RemyFaceView(context: Context) : View(context) {
             invalidate()
         }
 
-    private val gold = Color.parseColor("#D4AF37")
-    private val goldLight = Color.parseColor("#F7E08A")
-    private val goldDeep = Color.parseColor("#8A6D1F")
-    private val cream = Color.parseColor("#FFF6D8")
-    private val panelDark = Color.parseColor("#0B0B0D")
+    // Paleta del tema (v3): la cambia MainActivity segun tema y claro/oscuro.
+    private var gold = Color.parseColor("#D4AF37")
+    private var goldLight = Color.parseColor("#F7E08A")
+    private var goldDeep = Color.parseColor("#8A6D1F")
+    private var cream = Color.parseColor("#FFF6D8")
+    private var panelDark = Color.parseColor("#0B0B0D")
+    private var visorA = visorA
+    private var visorB = visorB
+    private var visorC = visorC
+
+    fun setPalette(accent: Int, accentLight: Int, accentDeep: Int,
+                   creamColor: Int, panel: Int, vA: Int, vB: Int, vC: Int) {
+        gold = accent; goldLight = accentLight; goldDeep = accentDeep
+        cream = creamColor; panelDark = panel
+        visorA = vA; visorB = vB; visorC = vC
+        cachedW = 0; cachedH = 0; coreShader = null; visorShader = null
+        invalidate()
+    }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val handler = Handler(Looper.getMainLooper())
@@ -116,9 +129,9 @@ class RemyFaceView(context: Context) : View(context) {
         visorShader = LinearGradient(
             cx - r, cy - r * 0.4f, cx + r, cy + r * 0.4f,
             intArrayOf(
-                Color.parseColor("#241C08"),
-                Color.parseColor("#0E0E10"),
-                Color.parseColor("#1D1607")
+                visorA,
+                visorB,
+                visorC
             ),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP

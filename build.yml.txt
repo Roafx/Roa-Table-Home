@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -31,3 +34,18 @@ jobs:
         with:
           name: roa-tablet-home-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Leer la version de la app
+        id: version
+        run: |
+          CODE=$(grep -oE 'versionCode [0-9]+' app/build.gradle | grep -oE '[0-9]+')
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "tag=v$CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Publicar Release con el APK (para el update en linea)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Roa Tablet Home ${{ steps.version.outputs.tag }}
+          files: app/build/outputs/apk/debug/app-debug.apk
+          fail_on_unmatched_files: true
