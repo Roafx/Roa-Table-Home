@@ -46,9 +46,9 @@ class RemyFaceView(context: Context) : View(context) {
     private var goldDeep = Color.parseColor("#8A6D1F")
     private var cream = Color.parseColor("#FFF6D8")
     private var panelDark = Color.parseColor("#0B0B0D")
-    private var visorA = visorA
-    private var visorB = visorB
-    private var visorC = visorC
+    private var visorA = Color.parseColor("#241C08")
+    private var visorB = Color.parseColor("#0E0E10")
+    private var visorC = Color.parseColor("#1D1607")
 
     fun setPalette(accent: Int, accentLight: Int, accentDeep: Int,
                    creamColor: Int, panel: Int, vA: Int, vB: Int, vC: Int) {
