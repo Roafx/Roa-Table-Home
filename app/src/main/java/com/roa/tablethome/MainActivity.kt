@@ -60,11 +60,15 @@ private const val GITHUB_REPO = "Roafx/Roa-Table-Home"
 // ================================================================
 
 /**
- * Roa Tablet Home v3: pantalla principal propia de Roa para su Galaxy Tab A
+ * Roa Tablet Home v4: pantalla principal propia de Roa para su Galaxy Tab A
  * 10.5 (SM-T597P, Android 10). Solo concepto barberia: Citas, Agenda,
- * Notas y Remy por voz en modo llamada continuo.
+ * Notas, Clientes y Remy por voz en modo llamada continuo.
  *
- * v3 agrega: idiomas espanol/ingles, temas (negro/dorado futurista y azul
+ * v4: sin boton REMY/COLGAR (hablar y colgar tocando el visor de Remy) y
+ * agenda/citas PROPIAS de la app que funcionan por voz y en pantalla, sin
+ * mandar a Square ni decir que no hay acceso. Square solo si Roa dice
+ * explicitamente "abre Square".
+ * v3 agrego: idiomas espanol/ingles, temas (negro/dorado futurista y azul
  * neon tecnologico) con modo claro y oscuro, boton de Ajustes completo y
  * actualizaciones en linea desde GitHub Releases (sin buscar APK a mano).
  *
@@ -87,7 +91,6 @@ class MainActivity : Activity() {
     private lateinit var weatherText: TextView
     private lateinit var statusText: TextView
     private lateinit var callIndicator: TextView
-    private lateinit var remyButton: Button
     private lateinit var faceView: RemyFaceView
     private var lastStatus: String = ""
 
@@ -102,8 +105,15 @@ class MainActivity : Activity() {
     private var pendingListen: Runnable? = null
     private var notesDialog: AlertDialog? = null
     private var settingsDialog: AlertDialog? = null
+    private var appointmentsDialog: AlertDialog? = null
     private var pendingDeleteId: Long? = null
+    private var pendingDeleteAppointmentId: Long? = null
     private var pendingDeleteAll = false
+    // Cuando Roa pide agendar/guardar cliente sin dar el dato, la proxima
+    // frase que diga completa ese pedido.
+    private var pendingAppointment = false
+    private var pendingClient = false
+    private var pendingNote = false
 
     // Actualizacion en linea: datos de la ultima revision.
     private var updateApkUrl: String? = null
@@ -256,22 +266,7 @@ class MainActivity : Activity() {
         if (status.isNotEmpty()) statusText.text = status
         updateClock()
         fetchWeather()
-        applyCallUi()
         updateCallIndicator()
-    }
-
-    private fun applyCallUi() {
-        if (callMode) {
-            remyButton.text = t("COLGAR", "HANG UP")
-            remyButton.setTextColor(Color.WHITE)
-            remyButton.background = roundedBg(
-                Color.parseColor("#7A1616"), Color.parseColor("#E04848")
-            )
-        } else {
-            remyButton.text = "REMY"
-            remyButton.setTextColor(pal.onAccent)
-            remyButton.background = roundedBg(pal.accent, pal.accentLight)
-        }
     }
 
     // ------------------------------------------------------------------ UI
@@ -373,10 +368,10 @@ class MainActivity : Activity() {
         )
         statusText = label(
             t(
-                "Toca a Remy o el boton REMY y entramos en llamada. " +
-                    "Me quedo en linea hablando contigo hasta que cuelgues.",
-                "Tap Remy or the REMY button and we get on a call. " +
-                    "I stay on the line talking with you until you hang up."
+                "Tocame a mi, a Remy, y entramos en llamada. " +
+                    "Me quedo en linea hablando contigo; tocame otra vez para colgar.",
+                "Tap me, Remy, and we get on a call. " +
+                    "I stay on the line talking with you; tap me again to hang up."
             ),
             26f, pal.text
         ).apply { setLineSpacing(0f, 1.25f) }
@@ -398,16 +393,10 @@ class MainActivity : Activity() {
         root.addView(center)
 
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        buttons.addView(bigButton(t("Citas", "Appointments")) { openAppointments() })
-        buttons.addView(bigButton(t("Agenda", "Calendar")) { openCalendar() })
+        buttons.addView(bigButton(t("Citas", "Appointments")) { showAppointments() })
+        buttons.addView(bigButton(t("Agenda", "Agenda")) { showAppointments(todayOnly = true) })
         buttons.addView(bigButton(t("Notas", "Notes")) { showNotes() })
         buttons.addView(bigButton(t("Clientes", "Clients")) { showClients() })
-        remyButton = bigButton("REMY") { onRemyPressed() }.apply {
-            setTextColor(pal.onAccent)
-            background = roundedBg(pal.accent, pal.accentLight)
-            textSize = 26f
-        }
-        buttons.addView(remyButton)
         root.addView(buttons)
 
         val frame = FrameLayout(this)
@@ -470,7 +459,8 @@ class MainActivity : Activity() {
         val minutes = screensaverMinutes()
         if (minutes <= 0 || callMode || speaking) return
         if (saverOverlay?.visibility == View.VISIBLE) return
-        if (notesDialog?.isShowing == true || settingsDialog?.isShowing == true) return
+        if (notesDialog?.isShowing == true || settingsDialog?.isShowing == true ||
+            appointmentsDialog?.isShowing == true) return
         val idleMs = System.currentTimeMillis() - lastInteractionMs
         if (idleMs >= minutes * 60_000L) showScreensaver()
     }
@@ -499,12 +489,14 @@ class MainActivity : Activity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    private fun openAppointments() = openFirstPackageOrUrl(
+    // Solo se abren si Roa lo pide explicitamente por voz ("abre Square").
+    // Las citas y la agenda de todos los dias viven dentro de la app.
+    private fun openSquare() = openFirstPackageOrUrl(
         listOf("com.squareup.appointments", "com.squareup.citas", "com.squareup"),
         "https://squareup.com/appointments"
     )
 
-    private fun openCalendar() = openFirstPackageOrUrl(
+    private fun openGoogleCalendar() = openFirstPackageOrUrl(
         listOf("com.google.android.calendar"),
         "https://calendar.google.com"
     )
@@ -712,7 +704,6 @@ class MainActivity : Activity() {
         }
         callMode = true
         errorStreak = 0
-        applyCallUi()
         faceView.state = RemyFaceView.State.LISTENING
         updateCallIndicator()
         val apiKey = prefs.getString(KEY_API, "")?.trim().orEmpty()
@@ -727,7 +718,7 @@ class MainActivity : Activity() {
             )
             showStatus(msg)
             callMode = false
-            applyCallUi()
+            updateCallIndicator()
             speak(msg)
             return
         }
@@ -745,7 +736,6 @@ class MainActivity : Activity() {
         try { recognizer?.cancel() } catch (e: Exception) { /* sin efecto */ }
         tts?.stop()
         faceView.state = RemyFaceView.State.IDLE
-        applyCallUi()
         updateCallIndicator()
         if (showMessage) {
             showStatus(t("Llamada terminada, Roa. Tocame cuando quieras hablar otra vez.",
@@ -756,12 +746,12 @@ class MainActivity : Activity() {
     private fun updateCallIndicator() {
         callIndicator.text = when {
             !callMode -> ""
-            speaking -> t("● EN LLAMADA · REMY HABLANDO · toca COLGAR para terminar",
-                "● ON CALL · REMY SPEAKING · tap HANG UP to end")
-            listening -> t("● EN LLAMADA · ESCUCHANDO · toca COLGAR para terminar",
-                "● ON CALL · LISTENING · tap HANG UP to end")
-            else -> t("● EN LLAMADA · toca COLGAR para terminar",
-                "● ON CALL · tap HANG UP to end")
+            speaking -> t("● EN LLAMADA · REMY HABLANDO · tócame para colgar",
+                "● ON CALL · REMY SPEAKING · tap me to hang up")
+            listening -> t("● EN LLAMADA · ESCUCHANDO · tócame para colgar",
+                "● ON CALL · LISTENING · tap me to hang up")
+            else -> t("● EN LLAMADA · tócame para colgar",
+                "● ON CALL · tap me to hang up")
         }
         callIndicator.setTextColor(
             if (listening) Color.parseColor("#2E9E4F") else pal.accentLight
@@ -874,8 +864,8 @@ class MainActivity : Activity() {
                         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                             if (errorStreak >= 4) {
                                 showStatus(t(
-                                    "Sigo en linea contigo, Roa. Hablame cuando quieras o toca COLGAR.",
-                                    "I'm still on the line with you, Roa. Talk whenever you're ready or tap HANG UP."
+                                    "Sigo en linea contigo, Roa. Hablame cuando quieras o tocame para colgar.",
+                                    "I'm still on the line with you, Roa. Talk whenever you're ready or tap me to hang up."
                                 ))
                                 errorStreak = 0
                             }
@@ -989,22 +979,547 @@ class MainActivity : Activity() {
     }
 
     private fun notesContextForAi(): String {
+        val sb = StringBuilder()
+        val nowTxt = SimpleDateFormat("EEEE d MMMM yyyy, h:mm a", locale())
+            .format(Calendar.getInstance().time)
+        sb.append(t("Ahora mismo es $nowTxt.\n", "Right now it is $nowTxt.\n"))
+        val appts = sortedAppointments(loadAppointments())
+            .filter { it.ts == 0L || it.ts >= startOfToday() }
+        sb.append(t("Citas/agenda guardadas en la tablet:\n",
+            "Appointments/agenda saved on the tablet:\n"))
+        if (appts.isEmpty()) sb.append(t("- Ninguna todavia.\n", "- None yet.\n"))
+        for (appt in appts.take(20)) {
+            sb.append("- ").append(describeAppointment(appt)).append("\n")
+        }
+        val clients = loadClientList()
+        sb.append(t("Clientes con su corte guardados:\n",
+            "Clients with their saved cuts:\n"))
+        if (clients.isEmpty()) sb.append(t("- Ninguno todavia.\n", "- None yet.\n"))
+        for (client in clients.take(30)) {
+            sb.append("- ").append(client.name).append(": ")
+                .append(client.cut).append("\n")
+        }
+        val reminders = loadReminders()
+            .filter { it.third > System.currentTimeMillis() }
+            .sortedBy { it.third }
+        sb.append(t("Recordatorios pendientes:\n", "Pending reminders:\n"))
+        if (reminders.isEmpty()) sb.append(t("- Ninguno.\n", "- None.\n"))
+        val remFmt = SimpleDateFormat("EEE d MMM, h:mm a", locale())
+        for (r in reminders.take(10)) {
+            sb.append("- ").append(r.second).append(" (")
+                .append(remFmt.format(java.util.Date(r.third))).append(")\n")
+        }
         val notes = loadNotes()
-        if (notes.isEmpty()) return t(
-            "Roa no tiene nada guardado todavia en su agenda/notas.",
-            "Roa has nothing saved yet in his calendar/notes."
-        )
-        val sb = StringBuilder(t(
-            "Lo que Roa tiene guardado en la tablet (agenda, notas, recordatorios, " +
-                "clientes). Usalo para responder sabiendo su agenda:\n",
-            "What Roa has saved on the tablet (calendar, notes, reminders, " +
-                "clients). Use it to answer knowing his agenda:\n"
-        ))
-        for ((index, note) in notes.takeLast(40).withIndex()) {
+        sb.append(t("Notas guardadas:\n", "Saved notes:\n"))
+        if (notes.isEmpty()) sb.append(t("- Ninguna todavia.\n", "- None yet.\n"))
+        for ((index, note) in notes.takeLast(20).withIndex()) {
             sb.append(index + 1).append(". ").append(note.text).append("\n")
-            if (sb.length > 3500) break
+            if (sb.length > 4000) break
         }
         return sb.toString()
+    }
+
+    // --------------------------------------- Citas y agenda propias (v4)
+    // Viven dentro de la app, guardadas en la tablet. Nada de Square ni
+    // navegador para citas/agenda: Square solo si Roa dice "abre Square".
+
+    private data class Appointment(
+        val id: Long, val title: String, val ts: Long,
+        val hasTime: Boolean, val note: String, val created: Long
+    )
+
+    private fun loadAppointments(): MutableList<Appointment> {
+        val list = mutableListOf<Appointment>()
+        try {
+            val arr = JSONArray(prefs.getString(KEY_APPOINTMENTS, "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                list.add(Appointment(
+                    o.optLong("id", i.toLong()),
+                    o.optString("title", ""),
+                    o.optLong("ts", 0L),
+                    o.optBoolean("hasTime", false),
+                    o.optString("note", ""),
+                    o.optLong("created", 0L)
+                ))
+            }
+        } catch (e: Exception) { /* limpio sin tumbar */ }
+        return list.filter { it.title.isNotBlank() }.toMutableList()
+    }
+
+    private fun saveAppointments(list: List<Appointment>) {
+        val arr = JSONArray()
+        for (a in list) {
+            arr.put(JSONObject()
+                .put("id", a.id).put("title", a.title).put("ts", a.ts)
+                .put("hasTime", a.hasTime).put("note", a.note)
+                .put("created", a.created))
+        }
+        prefs.edit().putString(KEY_APPOINTMENTS, arr.toString()).apply()
+    }
+
+    private fun addAppointment(
+        title: String, ts: Long, hasTime: Boolean, note: String = ""
+    ): Appointment {
+        val list = loadAppointments()
+        val now = System.currentTimeMillis()
+        val appt = Appointment(now, title.trim(), ts, hasTime, note.trim(), now)
+        list.add(appt)
+        saveAppointments(list)
+        scheduleAppointmentAlerts(appt)
+        return appt
+    }
+
+    /**
+     * Aviso hablado 15 minutos antes y a la hora de la cita, usando el
+     * sistema de recordatorios/alarma que ya existe. Todo dentro de la app.
+     */
+    private fun scheduleAppointmentAlerts(appt: Appointment) {
+        if (!appt.hasTime || appt.ts <= System.currentTimeMillis()) return
+        val before = appt.ts - 15L * 60L * 1000L
+        if (before > System.currentTimeMillis()) {
+            addReminder(
+                t("Cita en 15 minutos: ${appt.title}",
+                    "Appointment in 15 minutes: ${appt.title}"), before)
+        }
+        addReminder(
+            t("Es hora de la cita: ${appt.title}",
+                "It's time for the appointment: ${appt.title}"), appt.ts)
+    }
+
+    /** Borra la cita y cancela sus avisos de 15 min antes / a la hora. */
+    private fun deleteAppointment(id: Long): Appointment? {
+        val list = loadAppointments()
+        val found = list.firstOrNull { it.id == id } ?: return null
+        saveAppointments(list.filter { it.id != id })
+        if (found.ts > 0L) {
+            val alerts = loadReminders().filter {
+                (it.third == found.ts || it.third == found.ts - 15L * 60L * 1000L) &&
+                    normalize(it.second).contains(normalize(found.title))
+            }
+            for (alert in alerts) removeReminder(alert.first)
+        }
+        return found
+    }
+
+    /** Citas en orden: primero las que tienen fecha (de la mas cercana), luego sin fecha. */
+    private fun sortedAppointments(list: List<Appointment>): List<Appointment> =
+        list.sortedWith(compareBy(
+            { if (it.ts > 0L) 0 else 1 },
+            { if (it.ts > 0L) it.ts else it.created }
+        ))
+
+    private fun startOfToday(): Long = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    private fun isToday(ts: Long): Boolean =
+        ts in startOfToday() until (startOfToday() + 24L * 60L * 60L * 1000L)
+
+    private fun formatWhen(appt: Appointment): String {
+        if (appt.ts <= 0L) return t("sin fecha puesta", "no date set")
+        val date = java.util.Date(appt.ts)
+        val dayTxt = when {
+            isToday(appt.ts) -> t("hoy", "today")
+            isToday(appt.ts - 24L * 60L * 60L * 1000L) -> t("mañana", "tomorrow")
+            else -> SimpleDateFormat("EEE d MMM", locale()).format(date)
+        }
+        return if (appt.hasTime) {
+            dayTxt + t(" a las ", " at ") +
+                SimpleDateFormat("h:mm a", locale()).format(date)
+        } else dayTxt
+    }
+
+    private fun describeAppointment(appt: Appointment): String {
+        val base = "${appt.title}, ${formatWhen(appt)}"
+        return if (appt.note.isNotBlank() &&
+            normalize(appt.note) != normalize(appt.title)
+        ) "$base. ${appt.note}" else base
+    }
+
+    /**
+     * Saca fecha/hora de una frase ya normalizada (sin acentos).
+     * Devuelve Pair(ts, hasTime); ts=0 si no dijo fecha ni hora.
+     * Entiende: hoy, manana, pasado manana, dias de la semana, "el 30",
+     * "30 de diciembre", "a las 3", "3 de la tarde", "3 pm", "at 3".
+     */
+    private fun parseDateTime(clean: String): Pair<Long, Boolean> {
+        val now = Calendar.getInstance()
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        var hasDate = false
+        // "de la manana" es AM de hoy, no es el dia de manana.
+        val cleanDate = clean.replace("de la manana", " ")
+            .replace("esta manana", "hoy")
+        val weekdays = listOf(
+            "domingo" to Calendar.SUNDAY, "lunes" to Calendar.MONDAY,
+            "martes" to Calendar.TUESDAY, "miercoles" to Calendar.WEDNESDAY,
+            "jueves" to Calendar.THURSDAY, "viernes" to Calendar.FRIDAY,
+            "sabado" to Calendar.SATURDAY,
+            "sunday" to Calendar.SUNDAY, "monday" to Calendar.MONDAY,
+            "tuesday" to Calendar.TUESDAY, "wednesday" to Calendar.WEDNESDAY,
+            "thursday" to Calendar.THURSDAY, "friday" to Calendar.FRIDAY,
+            "saturday" to Calendar.SATURDAY
+        )
+        val months = listOf(
+            "enero" to 0, "febrero" to 1, "marzo" to 2, "abril" to 3,
+            "mayo" to 4, "junio" to 5, "julio" to 6, "agosto" to 7,
+            "septiembre" to 8, "setiembre" to 8, "octubre" to 9,
+            "noviembre" to 10, "diciembre" to 11,
+            "january" to 0, "february" to 1, "march" to 2, "april" to 3,
+            "may" to 4, "june" to 5, "july" to 6, "august" to 7,
+            "september" to 8, "october" to 9, "november" to 10,
+            "december" to 11
+        )
+        when {
+            cleanDate.contains("pasado manana") || clean.contains("day after tomorrow") -> {
+                cal.add(Calendar.DAY_OF_YEAR, 2); hasDate = true
+            }
+            cleanDate.contains("manana") || cleanDate.contains("tomorrow") -> {
+                cal.add(Calendar.DAY_OF_YEAR, 1); hasDate = true
+            }
+            cleanDate.contains("hoy") || cleanDate.contains("today") ||
+                cleanDate.contains("esta tarde") || cleanDate.contains("esta noche") ||
+                cleanDate.contains("tonight") -> hasDate = true
+            else -> {
+                val monthDay = Regex("(\\d{1,2}) de (${months.joinToString("|") { it.first }})")
+                    .find(cleanDate)
+                val dayMonth = Regex("(${months.joinToString("|") { it.first }}) (\\d{1,2})")
+                    .find(cleanDate)
+                val weekday = weekdays.firstOrNull {
+                    Regex("\\b${it.first}\\b").containsMatchIn(cleanDate)
+                }
+                val dayOnly = Regex("\\b(?:el|dia|day) (\\d{1,2})\\b").find(cleanDate)
+                when {
+                    monthDay != null -> {
+                        val day = monthDay.groupValues[1].toIntOrNull() ?: 1
+                        val month = months.first { it.first == monthDay.groupValues[2] }.second
+                        cal.set(Calendar.MONTH, month)
+                        cal.set(Calendar.DAY_OF_MONTH, day.coerceIn(1, 28))
+                        if (cal.timeInMillis < startOfToday()) cal.add(Calendar.YEAR, 1)
+                        hasDate = true
+                    }
+                    dayMonth != null -> {
+                        val month = months.first { it.first == dayMonth.groupValues[1] }.second
+                        val day = dayMonth.groupValues[2].toIntOrNull() ?: 1
+                        cal.set(Calendar.MONTH, month)
+                        cal.set(Calendar.DAY_OF_MONTH, day.coerceIn(1, 28))
+                        if (cal.timeInMillis < startOfToday()) cal.add(Calendar.YEAR, 1)
+                        hasDate = true
+                    }
+                    weekday != null -> {
+                        var add = (weekday.second - cal.get(Calendar.DAY_OF_WEEK) + 7) % 7
+                        if (add == 0 && (cleanDate.contains("proximo") ||
+                                cleanDate.contains("next"))) add = 7
+                        cal.add(Calendar.DAY_OF_YEAR, add)
+                        hasDate = true
+                    }
+                    dayOnly != null -> {
+                        val day = dayOnly.groupValues[1].toIntOrNull() ?: 0
+                        if (day in 1..31) {
+                            cal.set(Calendar.DAY_OF_MONTH, day.coerceIn(1, 28))
+                            if (cal.timeInMillis < startOfToday()) {
+                                cal.add(Calendar.MONTH, 1)
+                            }
+                            hasDate = true
+                        }
+                    }
+                }
+            }
+        }
+        // Hora: "a las 3", "a la 1", "at 3", "3 30" (3:30 sin dos puntos),
+        // "3 de la tarde", "3 pm".
+        var hour = -1
+        var minute = 0
+        val atTime = Regex("\\b(?:a las|a la|at) (\\d{1,2})(?: (\\d{2}))?\\b").find(clean)
+        val bareTime = Regex("\\b(\\d{1,2})(?: (\\d{2}))? (?:pm|am|de la tarde|de la noche|de la manana)\\b")
+            .find(clean)
+        val timeMatch = atTime ?: bareTime
+        if (timeMatch != null) {
+            hour = timeMatch.groupValues[1].toIntOrNull() ?: -1
+            minute = timeMatch.groupValues.getOrElse(2) { "" }.toIntOrNull() ?: 0
+            if (minute > 59) minute = 0
+        }
+        if (hour < 0) {
+            return if (hasDate) {
+                cal.set(Calendar.HOUR_OF_DAY, 9)
+                cal.set(Calendar.MINUTE, 0)
+                Pair(cal.timeInMillis, false)
+            } else Pair(0L, false)
+        }
+        val afternoon = clean.contains("de la tarde") || clean.contains("de la noche") ||
+            clean.contains("esta tarde") || clean.contains("esta noche") ||
+            Regex("\\bpm\\b").containsMatchIn(clean)
+        val morning = clean.contains("de la manana") ||
+            Regex("\\bam\\b").containsMatchIn(clean)
+        if (afternoon && hour < 12) hour += 12
+        if (morning && hour == 12) hour = 0
+        cal.set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+        cal.set(Calendar.MINUTE, minute)
+        if (!hasDate && cal.timeInMillis <= now.timeInMillis) {
+            // Sin am/pm claro: prueba +12h hoy antes de pasar a manana.
+            if (!afternoon && !morning && hour < 12) {
+                cal.add(Calendar.HOUR_OF_DAY, 12)
+            }
+            if (cal.timeInMillis <= now.timeInMillis) cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return Pair(cal.timeInMillis, true)
+    }
+
+    /**
+     * De una frase de agendar saca titulo/nombre, fecha/hora y nota.
+     * "agendame una cita con Juan manana a las 3" -> Juan, manana 3pm.
+     */
+    private fun parseAppointmentSpeech(
+        original: String, clean: String
+    ): Triple<String, Pair<Long, Boolean>, String> {
+        val whenParsed = parseDateTime(clean)
+        var text = " " + original.trim() + " "
+        val stripPatterns = listOf(
+            "(?i)\\b(ag[eé]ndame|ag[eé]ndalo|ag[eé]ndala|agenda|agendar|cr[eé]ame|crea|crear|h[aá]zme|ponme|pon|ap[uú]ntame|ap[uú]ntalo|apunta|gu[aá]rdame|guarda|schedule|book|add|create|set up)\\b",
+            "(?i)\\b(una cita|la cita|cita|un cliente|el cliente|cliente|esto|eso|en mi agenda|en la agenda|a mi agenda|to my calendar|to my agenda|an appointment|appointment|a client|the client|client|for me)\\b",
+            "(?i)\\b(pasado ma[ñn]ana|ma[ñn]ana|hoy|esta tarde|esta noche|tomorrow|today|tonight|day after tomorrow)\\b",
+            "(?i)\\b(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b",
+            "(?i)\\b(pr[oó]ximo|next)\\b",
+            "(?i)\\b\\d{1,2} de (enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)\\b",
+            "(?i)\\b(january|february|march|april|may|june|july|august|september|october|november|december) \\d{1,2}\\b",
+            "(?i)\\b(el|d[ií]a|day) \\d{1,2}\\b",
+            "(?i)\\b(a las|a la|at) \\d{1,2}(:\\d{2}| \\d{2})?\\b",
+            "(?i)\\b\\d{1,2}(:\\d{2}| \\d{2})? ?(pm|am|de la tarde|de la noche|de la ma[ñn]ana)\\b",
+            "(?i)\\b(de la tarde|de la noche|de la ma[ñn]ana)\\b"
+        )
+        for (pattern in stripPatterns) {
+            text = text.replace(Regex(pattern), " ")
+        }
+        var title = text.replace(Regex("\\s+"), " ").trim()
+            .trim(',', ':', '.', ';', '-').trim()
+        // Conectores que quedan al principio: "con Juan", "para Juan", "a Juan".
+        title = title.replace(
+            Regex("(?i)^(con|para|a|de|que|por favor|please)\\s+"), ""
+        ).trim().trim(',', ':', '.').trim()
+        // "corte a Juan" / "corte para Juan" -> Juan (la nota guarda el resto).
+        val corteMatch = Regex("(?i)^corte (?:a|para|de) (.+)$").find(title)
+        if (corteMatch != null) title = corteMatch.groupValues[1].trim()
+        val note = if (title.isNotBlank() &&
+            normalize(original).length > normalize(title).length + 12
+        ) original.trim() else ""
+        return Triple(title, whenParsed, note)
+    }
+
+    /** True si la frase pide agendar/crear una cita (no consultar ni abrir). */
+    private fun isAppointmentCreatePhrase(clean: String): Boolean {
+        if (clean.contains("que citas") || clean.contains("mis citas") ||
+            clean.contains("abre") || clean.contains("muestrame") ||
+            clean.contains("borra") || clean.contains("cancela la cita") ||
+            clean.contains("what appointments") || clean.contains("show")
+        ) return false
+        val starts = listOf(
+            "agendame", "agendalo", "agendala", "agenda ", "agendar",
+            "creame una cita", "crea una cita", "crear una cita",
+            "creame una agenda", "hazme una cita", "ponme una cita",
+            "pon una cita", "ponme en la agenda", "ponlo en la agenda",
+            "ponla en la agenda", "guardalo en la agenda",
+            "guardala en la agenda", "agenda esto", "agendame esto",
+            "quiero agendar", "necesito agendar", "anotame en la agenda",
+            "guardame esto en la agenda", "pon esto en mi agenda",
+            "pon esto en la agenda",
+            "schedule", "book an appointment", "book a client",
+            "add an appointment", "create an appointment",
+            "add to my calendar", "add to my agenda"
+        )
+        if (starts.any { clean == it.trim() || clean.startsWith(it) }) return true
+        if (clean.contains("una cita") && (
+                clean.contains("quiero") || clean.contains("necesito") ||
+                    clean.contains("haz") || clean.contains("pon") ||
+                    clean.contains("crea") || clean.contains("agenda") ||
+                    clean.contains("guarda") || clean.contains("apunta")
+                )) return true
+        if ((clean.contains("en mi agenda") || clean.contains("en la agenda")) &&
+            (clean.contains("pon") || clean.contains("guarda") ||
+                clean.contains("anota") || clean.contains("agenda") ||
+                clean.contains("apunta"))) return true
+        if ((clean.startsWith("apuntame") || clean.startsWith("apunta")) &&
+            (clean.contains("cita") || clean.contains("cliente") ||
+                parseDateTime(clean).first > 0L)) return true
+        return false
+    }
+
+    /** Guarda la cita de la frase y confirma hablando. True si la manejo. */
+    private fun handleAppointmentCreate(userText: String, clean: String): Boolean {
+        val (title, whenParsed, note) = parseAppointmentSpeech(userText, clean)
+        if (title.isBlank()) {
+            pendingAppointment = true
+            speakAndShow(t(
+                "Claro, Roa, te lo agendo aquí mismo. Dime el nombre y cuándo, " +
+                    "por ejemplo: Juan mañana a las 3.",
+                "Of course, Roa, I'll schedule it right here. Tell me the name " +
+                    "and when, for example: Juan tomorrow at 3."
+            ))
+            return true
+        }
+        val appt = addAppointment(title, whenParsed.first, whenParsed.second, note)
+        val alertTxt = if (appt.hasTime && appt.ts > System.currentTimeMillis())
+            t(" Te aviso hablando 15 minutos antes y a la hora.",
+                " I'll remind you out loud 15 minutes before and at the time.")
+            else ""
+        speakAndShow(t(
+            "Agendado, Roa: ${describeAppointment(appt)}. " +
+                "Queda guardado aquí en tu tablet.$alertTxt",
+            "Scheduled, Roa: ${describeAppointment(appt)}. " +
+                "It's saved here on your tablet.$alertTxt"
+        ))
+        return true
+    }
+
+    private fun readAppointmentsAloud(todayOnly: Boolean) {
+        val all = sortedAppointments(loadAppointments())
+        val upcoming = all.filter { it.ts == 0L || it.ts >= startOfToday() }
+        val shown = if (todayOnly) upcoming.filter { isToday(it.ts) } else upcoming
+        if (shown.isEmpty()) {
+            speakAndShow(
+                if (todayOnly) t(
+                    "Hoy no tienes citas en tu agenda, Roa." +
+                        if (upcoming.isNotEmpty())
+                            " Tienes ${upcoming.size} más adelante; dime qué citas tengo y te las leo."
+                        else " Dime agéndame y el nombre, y te la creo aquí mismo.",
+                    "You have no appointments today, Roa." +
+                        if (upcoming.isNotEmpty())
+                            " You have ${upcoming.size} coming up; ask what appointments do I have."
+                        else " Say schedule and the name, and I'll create it right here."
+                )
+                else t(
+                    "No tienes citas en tu agenda todavía, Roa. " +
+                        "Dime agéndame, el nombre y la hora, y te la creo aquí mismo.",
+                    "You have no appointments yet, Roa. " +
+                        "Say schedule, the name and the time, and I'll create it right here."
+                )
+            )
+            return
+        }
+        val sb = StringBuilder(
+            if (todayOnly) t("Hoy tienes ${shown.size} cita${if (shown.size == 1) "" else "s"}, Roa. ",
+                "Today you have ${shown.size} appointment${if (shown.size == 1) "" else "s"}, Roa. ")
+            else t("Estas son tus citas, Roa. ", "These are your appointments, Roa. ")
+        )
+        for ((index, appt) in shown.take(8).withIndex()) {
+            sb.append(index + 1).append(": ").append(describeAppointment(appt)).append(". ")
+        }
+        if (shown.size > 8) {
+            sb.append(t("Y más en pantalla, en el botón Citas.",
+                "And more on screen, in the Appointments button."))
+        }
+        speakAndShow(sb.toString())
+    }
+
+    /** Pantalla propia de citas/agenda: ver, agregar y borrar sin salir de la app. */
+    private fun showAppointments(todayOnly: Boolean = false) {
+        val all = sortedAppointments(loadAppointments())
+        val shown = if (todayOnly) all.filter { isToday(it.ts) }
+            else all.filter { it.ts == 0L || it.ts >= startOfToday() }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        container.addView(label(
+            t("Tu agenda vive aquí en la tablet. Se guarda sola y no se borra al cerrar la app.",
+                "Your agenda lives here on the tablet. It saves itself and is not deleted when you close the app."),
+            16f, dialogText()
+        ))
+        val nameInput = EditText(this).apply {
+            hint = t("Nombre del cliente / cita", "Client name / appointment")
+            textSize = 18f
+            setTextColor(dialogText()); setHintTextColor(dialogMuted())
+        }
+        val whenInput = EditText(this).apply {
+            hint = t("Cuándo (opcional): mañana a las 3, viernes 10 am...",
+                "When (optional): tomorrow at 3, Friday 10 am...")
+            textSize = 18f
+            setTextColor(dialogText()); setHintTextColor(dialogMuted())
+        }
+        container.addView(nameInput)
+        container.addView(whenInput)
+        container.addView(Button(this).apply {
+            text = t("Agregar cita", "Add appointment"); isAllCaps = false
+            textSize = 19f
+            setOnClickListener {
+                val title = nameInput.text.toString().trim()
+                if (title.isEmpty()) {
+                    toast(t("Pon el nombre, Roa.", "Enter the name, Roa."))
+                } else {
+                    val whenTxt = whenInput.text.toString().trim()
+                    val parsed = parseDateTime(normalize(whenTxt))
+                    addAppointment(title, parsed.first, parsed.second,
+                        if (parsed.first == 0L) whenTxt else "")
+                    toast(t("Cita agregada, Roa.", "Appointment added, Roa."))
+                    showAppointments(todayOnly)
+                }
+            }
+        })
+        container.addView(Button(this).apply {
+            text = if (todayOnly) t("Ver todas las citas", "See all appointments")
+                else t("Ver solo hoy", "See today only")
+            isAllCaps = false
+            setOnClickListener { showAppointments(!todayOnly) }
+        })
+        container.addView(sectionTitle(
+            if (todayOnly) t("Citas de hoy", "Today's appointments")
+            else t("Tus citas", "Your appointments")
+        ))
+        if (shown.isEmpty()) {
+            container.addView(label(
+                if (todayOnly) t(
+                    "Hoy no tienes citas. Agrégala arriba o dime por voz: agéndame Juan mañana a las 3.",
+                    "No appointments today. Add one above or tell me by voice: schedule Juan tomorrow at 3.")
+                else t(
+                    "No tienes citas todavía. Agrégala arriba o dime por voz: agéndame Juan mañana a las 3.",
+                    "No appointments yet. Add one above or tell me by voice: schedule Juan tomorrow at 3."),
+                16f, dialogMuted()
+            ).apply { setPadding(0, dp(10), 0, dp(8)) })
+        }
+        for (appt in shown) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(8), 0, dp(8))
+            }
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            col.addView(label(appt.title, 20f, dialogText(), bold = true))
+            col.addView(label(formatWhen(appt), 16f, dialogMuted()))
+            if (appt.note.isNotBlank() &&
+                normalize(appt.note) != normalize(appt.title)) {
+                col.addView(label(appt.note, 15f, dialogMuted()))
+            }
+            row.addView(col)
+            row.addView(Button(this).apply {
+                text = t("Borrar", "Delete"); isAllCaps = false
+                setOnClickListener {
+                    AlertDialog.Builder(this@MainActivity, dialogTheme())
+                        .setTitle(t("¿Borrar esta cita?", "Delete this appointment?"))
+                        .setMessage(describeAppointment(appt))
+                        .setPositiveButton(t("Sí, borrar", "Yes, delete")) { _, _ ->
+                            deleteAppointment(appt.id)
+                            toast(t("Cita borrada, Roa.", "Appointment deleted, Roa."))
+                            showAppointments(todayOnly)
+                        }
+                        .setNegativeButton(t("No", "No"), null)
+                        .show()
+                }
+            })
+            container.addView(row)
+        }
+        val scroll = ScrollView(this).apply { addView(container) }
+        appointmentsDialog?.dismiss()
+        appointmentsDialog = AlertDialog.Builder(this, dialogTheme())
+            .setTitle(if (todayOnly) t("Agenda de hoy", "Today's agenda")
+                else t("Citas de Roa Barber", "Roa Barber appointments"))
+            .setView(scroll)
+            .setNegativeButton(t("Cerrar", "Close")) { _, _ -> appointmentsDialog = null }
+            .show()
     }
 
     private fun speakAndShow(text: String) {
@@ -1032,13 +1547,26 @@ class MainActivity : Activity() {
         val clean = normalize(userText)
 
         // Confirmacion hablada de borrado pendiente.
-        if (pendingDeleteAll || pendingDeleteId != null) {
+        if (pendingDeleteAll || pendingDeleteId != null ||
+            pendingDeleteAppointmentId != null) {
             when {
                 clean == "si" || clean.startsWith("si ") || clean == "yes" ||
                     clean.startsWith("yes ") || clean.contains("confirmo") ||
                     clean.contains("borralo") || clean.contains("dale") ||
                     clean.contains("delete it") -> {
-                    if (pendingDeleteAll) {
+                    if (pendingDeleteAppointmentId != null) {
+                        val apptId = pendingDeleteAppointmentId
+                        pendingDeleteAppointmentId = null
+                        val removedAppt = if (apptId != null)
+                            deleteAppointment(apptId) else null
+                        speakAndShow(
+                            if (removedAppt != null) t(
+                                "Listo, Roa. Borré la cita: ${describeAppointment(removedAppt)}.",
+                                "Done, Roa. Deleted the appointment: ${describeAppointment(removedAppt)}.")
+                            else t("Esa cita ya no estaba, Roa.",
+                                "That appointment was already gone, Roa.")
+                        )
+                    } else if (pendingDeleteAll) {
                         saveNotes(emptyList())
                         pendingDeleteAll = false
                         speakAndShow(t("Listo, Roa. Borré todo lo guardado.",
@@ -1062,6 +1590,7 @@ class MainActivity : Activity() {
                     clean.contains("cancel") -> {
                     pendingDeleteAll = false
                     pendingDeleteId = null
+                    pendingDeleteAppointmentId = null
                     speakAndShow(t("Tranquilo, Roa. No borré nada.",
                         "No worries, Roa. I didn't delete anything."))
                     return
@@ -1069,6 +1598,7 @@ class MainActivity : Activity() {
                 else -> {
                     pendingDeleteAll = false
                     pendingDeleteId = null
+                    pendingDeleteAppointmentId = null
                 }
             }
         }
@@ -1080,6 +1610,38 @@ class MainActivity : Activity() {
             showStatus(msg)
             speak(msg)
             return
+        }
+
+        // Completar un pedido pendiente: "agendame" -> "Juan manana a las 3".
+        if (pendingAppointment) {
+            pendingAppointment = false
+            if (clean != "cancela" && clean != "cancel" && clean != "no") {
+                handleAppointmentCreate(userText, clean)
+                return
+            }
+        }
+        if (pendingNote) {
+            pendingNote = false
+            if (clean != "cancela" && clean != "cancel" && clean != "no") {
+                addNote(userText.trim())
+                speakAndShow(t(
+                    "Nota creada, Roa: ${userText.trim()}. Queda en tus notas de la tablet.",
+                    "Note created, Roa: ${userText.trim()}. It's in your notes on the tablet."))
+                return
+            }
+        }
+        if (pendingClient) {
+            pendingClient = false
+            if (clean != "cancela" && clean != "cancel" && clean != "no") {
+                val parsedPending = parseClientSpeech("guarda el cliente $userText")
+                if (parsedPending != null) {
+                    saveClient(parsedPending.first, parsedPending.second)
+                    speakAndShow(t(
+                        "Guardado, Roa. ${parsedPending.first}: ${parsedPending.second}.",
+                        "Saved, Roa. ${parsedPending.first}: ${parsedPending.second}."))
+                    return
+                }
+            }
         }
 
         // Idioma por voz.
@@ -1153,19 +1715,153 @@ class MainActivity : Activity() {
             return
         }
 
-        // Clientes con su corte por voz.
-        if (clean.startsWith("guarda el cliente") || clean.startsWith("guarda cliente") ||
-            clean.startsWith("agrega el cliente") || clean.startsWith("save client") ||
-            clean.startsWith("add client")
+        // Square / Google Calendar SOLO si Roa lo pide explicito por voz.
+        // Todo lo demas (citas, agenda, notas, clientes, recordatorios)
+        // vive dentro de la app, sin navegador ni apps externas.
+        if (clean.contains("abre square") || clean.contains("abrir square") ||
+            clean.contains("open square")
         ) {
+            speakAndShow(t("Te abro Square, Roa, como me pediste.",
+                "Opening Square, Roa, as you asked."))
+            openExternalAfterSpeaking { openSquare() }
+            return
+        }
+        if (clean.contains("google calendar") || clean.contains("calendario de google")) {
+            speakAndShow(t("Te abro Google Calendar, Roa, como me pediste.",
+                "Opening Google Calendar, Roa, as you asked."))
+            openExternalAfterSpeaking { openGoogleCalendar() }
+            return
+        }
+
+        // Borrar una cita por voz, con confirmacion hablada.
+        val deleteAppt = Regex(
+            "(?:borra|elimina|cancela|quita) (?:la cita|mi cita|esa cita|esta cita)" +
+                "(?: de| con| para)? ?(.*)"
+        ).find(clean) ?: Regex(
+            "(?:delete|cancel) (?:the appointment|my appointment|appointment)" +
+                "(?: with| for)? ?(.*)"
+        ).find(clean)
+        if (deleteAppt != null) {
+            val name = deleteAppt.groupValues[1].trim()
+            val upcoming = sortedAppointments(loadAppointments())
+                .filter { it.ts == 0L || it.ts >= startOfToday() }
+            val found = if (name.isBlank()) upcoming.firstOrNull()
+                else upcoming.firstOrNull {
+                    normalize(it.title).contains(name) ||
+                        name.contains(normalize(it.title))
+                }
+            if (found == null) {
+                speakAndShow(t(
+                    "No encontré esa cita en tu agenda, Roa. Dime qué citas tengo y te las leo.",
+                    "I couldn't find that appointment, Roa. Ask what appointments do I have and I'll read them."))
+            } else {
+                pendingDeleteAppointmentId = found.id
+                speakAndShow(t(
+                    "¿Borro la cita de ${describeAppointment(found)}, Roa? Dime sí o no.",
+                    "Delete the appointment ${describeAppointment(found)}, Roa? Say yes or no."))
+            }
+            return
+        }
+
+        // Consultar citas/agenda por voz: se lee de la agenda propia.
+        if (clean.contains("que tengo hoy") || clean.contains("que citas tengo hoy") ||
+            clean.contains("citas de hoy") || clean.contains("agenda de hoy") ||
+            clean.contains("what do i have today") ||
+            clean.contains("appointments today") || clean.contains("today s appointments")
+        ) {
+            readAppointmentsAloud(todayOnly = true)
+            return
+        }
+        if (clean.contains("que citas tengo") || clean.contains("cuales citas") ||
+            clean.contains("que tengo en la agenda") ||
+            clean.contains("que tengo en mi agenda") || clean == "mi agenda" ||
+            clean.contains("leeme mi agenda") || clean.contains("leeme mis citas") ||
+            clean.contains("que tengo agendado") ||
+            clean.contains("what appointments") || clean == "my agenda" ||
+            clean.contains("whats on my agenda") ||
+            clean.contains("what is on my agenda")
+        ) {
+            readAppointmentsAloud(todayOnly = false)
+            return
+        }
+        if (clean.contains("muestrame mis citas") || clean.contains("muestrame mi agenda") ||
+            clean.contains("abre mis citas") || clean.contains("abre citas") ||
+            clean.contains("abre las citas") || clean == "citas" ||
+            clean.contains("ver mis citas") || clean.contains("ensename mis citas") ||
+            clean.contains("show my appointments") || clean.contains("open appointments") ||
+            clean == "appointments"
+        ) {
+            val count = loadAppointments()
+                .count { it.ts == 0L || it.ts >= startOfToday() }
+            showAppointments()
+            speakAndShow(t(
+                "Te muestro tus citas aquí mismo, Roa. Tienes $count en tu agenda.",
+                "Showing your appointments right here, Roa. You have $count on your agenda."))
+            return
+        }
+        if (clean.contains("abre la agenda") || clean.contains("abre agenda") ||
+            clean.contains("abrir agenda") || clean == "agenda" ||
+            clean.contains("muestrame la agenda") || clean.contains("open agenda") ||
+            clean.contains("open calendar") || clean.contains("open my calendar")
+        ) {
+            val count = loadAppointments().count { isToday(it.ts) }
+            showAppointments(todayOnly = true)
+            speakAndShow(t(
+                "Te muestro tu agenda de hoy aquí mismo, Roa. Hoy tienes $count cita${if (count == 1) "" else "s"}.",
+                "Showing today's agenda right here, Roa. Today you have $count appointment${if (count == 1) "" else "s"}."))
+            return
+        }
+
+        // Clientes con su corte por voz (incluye "agendame un cliente...").
+        // "agrega un cliente de 40" sin nombre es el contador, no esto.
+        val clientPrefixes = listOf(
+            "guarda el cliente", "guarda cliente", "guardame el cliente",
+            "agrega el cliente", "agregame el cliente", "agrega cliente",
+            "agendame un cliente", "agendame el cliente", "agenda un cliente",
+            "agenda el cliente", "anade el cliente", "añade el cliente",
+            "apuntame un cliente", "apuntame el cliente",
+            "creame este cliente", "creame un cliente", "creame el cliente",
+            "crea este cliente", "crea un cliente", "crea el cliente",
+            "hazme un cliente", "agrega un cliente",
+            "save client", "save the client", "add client", "add the client",
+            "add a client", "create a client", "create this client",
+            "schedule a client", "book a client"
+        )
+        val amountOnlyClient = Regex(
+            "^(agrega|anade|añade|add) (un cliente|a client|one client)( de)? [0-9]"
+        ).containsMatchIn(clean)
+        if (!amountOnlyClient && clean != "agrega un cliente" &&
+            clean != "add a client" && clientPrefixes.any { clean.startsWith(it) }) {
             val parsed = parseClientSpeech(userText)
             if (parsed == null) {
-                speakAndShow(t("Dime el nombre y el corte, Roa. Por ejemplo: guarda el cliente Juan, corte fade.",
-                    "Tell me the name and the cut, Roa. For example: save client Juan, fade cut."))
+                pendingClient = true
+                speakAndShow(t(
+                    "Claro, Roa, te lo guardo aquí mismo. Dime el nombre y el corte, " +
+                        "por ejemplo: Juan, corte fade.",
+                    "Of course, Roa, I'll save him right here. Tell me the name " +
+                        "and the cut, for example: Juan, fade cut."))
             } else {
                 saveClient(parsed.first, parsed.second)
-                speakAndShow(t("Guardado, Roa. ${parsed.first}: ${parsed.second}.",
-                    "Saved, Roa. ${parsed.first}: ${parsed.second}."))
+                // Si tambien dijo fecha/hora, queda agendado de una vez.
+                val whenParsed = parseDateTime(clean)
+                if (whenParsed.first > 0L) {
+                    val appt = addAppointment(
+                        parsed.first, whenParsed.first, whenParsed.second,
+                        t("Corte: ${parsed.second}", "Cut: ${parsed.second}"))
+                    speakAndShow(t(
+                        "Guardado y agendado, Roa. ${parsed.first}: ${parsed.second}, " +
+                            "${formatWhen(appt)}. Te aviso 15 minutos antes y a la hora. " +
+                            "Todo aquí en tu tablet.",
+                        "Saved and scheduled, Roa. ${parsed.first}: ${parsed.second}, " +
+                            "${formatWhen(appt)}. I'll remind you 15 minutes before " +
+                            "and at the time. All here on your tablet."))
+                } else {
+                    speakAndShow(t(
+                        "Guardado, Roa. ${parsed.first}: ${parsed.second}. " +
+                            "Queda en tus clientes de la tablet.",
+                        "Saved, Roa. ${parsed.first}: ${parsed.second}. " +
+                            "He's in your clients on the tablet."))
+                }
             }
             return
         }
@@ -1182,11 +1878,18 @@ class MainActivity : Activity() {
             return
         }
         if (clean.contains("muestrame mis clientes") || clean.contains("show my clients") ||
-            clean.contains("abre mis clientes") || clean.contains("lista de clientes")
+            clean.contains("abre mis clientes") || clean.contains("lista de clientes") ||
+            clean.contains("abre clientes") || clean == "clientes"
         ) {
             showClientList()
-            speakAndShow(t("Te muestro tus clientes y su corte, Roa.",
-                "Showing your clients and their cuts, Roa."))
+            speakAndShow(t("Te muestro tus clientes y su corte aquí mismo, Roa.",
+                "Showing your clients and their cuts right here, Roa."))
+            return
+        }
+
+        // Agendar una cita por voz: se crea en la agenda propia, al momento.
+        if (isAppointmentCreatePhrase(clean)) {
+            handleAppointmentCreate(userText, clean)
             return
         }
 
@@ -1252,8 +1955,11 @@ class MainActivity : Activity() {
             return
         }
 
-        // Guardar.
+        // Guardar / crear nota por voz: "creame una nota...", "anota...".
         val savePrefixes = listOf(
+            "creame una nota", "crea una nota", "crear una nota",
+            "creame nota", "hazme una nota", "ponme una nota",
+            "create a note", "make a note", "add a note",
             "guarda esto", "guardame esto", "guarda", "guardame",
             "anota esto", "anotame", "anota",
             "recuerda que", "recuerdame que", "recuerda",
@@ -1263,14 +1969,20 @@ class MainActivity : Activity() {
         )
         for (prefix in savePrefixes) {
             if (clean == prefix || clean.startsWith("$prefix ")) {
-                val content = extractAfterPrefix(userText, prefix)
+                var content = extractAfterPrefix(userText, prefix)
+                if (content.lowercase(locale()).startsWith("que ")) {
+                    content = content.drop(4).trim()
+                }
                 if (content.isBlank()) {
-                    speakAndShow(t("Dime qué quieres que guarde, Roa.",
-                        "Tell me what you want me to save, Roa."))
+                    pendingNote = true
+                    speakAndShow(t(
+                        "Claro, Roa. Dime qué quieres que ponga en la nota.",
+                        "Of course, Roa. Tell me what to put in the note."))
                 } else {
                     addNote(content)
-                    speakAndShow(t("Guardado, Roa: $content. Queda en tus notas de la tablet.",
-                        "Saved, Roa: $content. It's in your notes on the tablet."))
+                    speakAndShow(t(
+                        "Nota creada, Roa: $content. Queda en tus notas de la tablet.",
+                        "Note created, Roa: $content. It's in your notes on the tablet."))
                 }
                 return
             }
@@ -1290,8 +2002,8 @@ class MainActivity : Activity() {
 
         // Mostrar / ocultar notas.
         if ((clean.contains("muestrame") || clean.contains("show")) &&
-            (clean.contains("nota") || clean.contains("agenda") ||
-                clean.contains("guardado") || clean.contains("notes")) ||
+            (clean.contains("nota") || clean.contains("guardado") ||
+                clean.contains("notes")) ||
             clean.contains("abre mis notas") || clean.contains("abre las notas") ||
             clean.contains("ver mis notas") || clean.contains("ensename mis notas") ||
             clean.contains("open my notes") || clean.contains("show my notes")
@@ -1308,11 +2020,14 @@ class MainActivity : Activity() {
         }
         if (clean.contains("oculta") || clean.contains("cierra las notas") ||
             clean.contains("cierra mis notas") || clean.contains("quita las notas") ||
+            clean.contains("cierra las citas") || clean.contains("cierra la agenda") ||
             clean.contains("close my notes") || clean.contains("hide my notes")
         ) {
             notesDialog?.dismiss()
             notesDialog = null
-            speakAndShow(t("Listo, Roa. Cerré las notas.", "Done, Roa. Notes closed."))
+            appointmentsDialog?.dismiss()
+            appointmentsDialog = null
+            speakAndShow(t("Listo, Roa. Cerré eso.", "Done, Roa. Closed that."))
             return
         }
 
@@ -1359,31 +2074,14 @@ class MainActivity : Activity() {
             return
         }
 
-        // Abrir secciones de la barberia.
-        if (clean.contains("abre citas") || clean.contains("abrir citas") ||
-            clean.contains("abre las citas") || clean == "citas" ||
-            clean.contains("open appointments") || clean == "appointments"
-        ) {
-            speakAndShow(t("Te abro las citas de la barbería, Roa.",
-                "Opening the barbershop appointments, Roa."))
-            openExternalAfterSpeaking { openAppointments() }
-            return
-        }
-        if (clean.contains("abre la agenda") || clean.contains("abre agenda") ||
-            clean.contains("abrir agenda") || clean == "agenda" ||
-            clean.contains("open calendar") || clean.contains("open my calendar")
-        ) {
-            speakAndShow(t("Te abro la agenda, Roa.", "Opening your calendar, Roa."))
-            openExternalAfterSpeaking { openCalendar() }
-            return
-        }
-
         if (clean == "vuelve" || clean == "inicio" || clean.contains("vuelve al inicio") ||
             clean.contains("volver al inicio") || clean.contains("pantalla principal") ||
             clean.contains("go home") || clean == "home"
         ) {
             notesDialog?.dismiss()
             notesDialog = null
+            appointmentsDialog?.dismiss()
+            appointmentsDialog = null
             settingsDialog?.dismiss()
             settingsDialog = null
             speakAndShow(t("Listo, Roa. Estamos en el inicio, en llamada contigo.",
@@ -1517,6 +2215,48 @@ class MainActivity : Activity() {
 
     // ----------------------------------------------------------------- Remy
 
+    /**
+     * Si OpenAI confirmo guardar algo, deja un marcador al final y aqui se
+     * guarda DE VERDAD en la tablet. El marcador nunca se lee en voz alta.
+     */
+    private fun processAiMarkers(reply: String): String {
+        var cleanReply = reply
+        val markerRegex = Regex(
+            "\\[(GUARDAR_CITA|SAVE_APPOINTMENT|GUARDAR_NOTA|SAVE_NOTE|" +
+                "GUARDAR_CLIENTE|SAVE_CLIENT)\\s*:\\s*([^\\]]+)\\]",
+            RegexOption.IGNORE_CASE
+        )
+        for (match in markerRegex.findAll(reply)) {
+            val kind = match.groupValues[1].uppercase(Locale.US)
+            val payload = match.groupValues[2].trim()
+            try {
+                when {
+                    kind.contains("CITA") || kind.contains("APPOINTMENT") -> {
+                        val (title, whenParsed, note) =
+                            parseAppointmentSpeech(payload, normalize(payload))
+                        addAppointment(
+                            if (title.isBlank()) payload else title,
+                            whenParsed.first, whenParsed.second, note
+                        )
+                    }
+                    kind.contains("CLIENTE") || kind.contains("CLIENT") -> {
+                        val parts = payload.split("|", limit = 2)
+                        val name = parts[0].trim()
+                        val cut = parts.getOrElse(1) { "" }.trim()
+                            .ifBlank { t("sin corte anotado", "no cut noted") }
+                        if (name.isNotBlank()) saveClient(name, cut)
+                    }
+                    else -> if (payload.isNotBlank()) addNote(payload)
+                }
+            } catch (e: Exception) { /* el marcador no tumba la respuesta */ }
+        }
+        cleanReply = markerRegex.replace(cleanReply, "").trim()
+        return cleanReply.ifBlank {
+            t("Listo, Roa, ya te lo guardé aquí en la tablet.",
+                "Done, Roa, I saved it here on the tablet.")
+        }
+    }
+
     private fun askRemy(userText: String) {
         val apiKey = prefs.getString(KEY_API, "")?.trim().orEmpty()
         showStatus(t("Tu: $userText\n\nRemy esta pensando...",
@@ -1539,7 +2279,7 @@ class MainActivity : Activity() {
         val turnsSnapshot = history.toList()
         thread {
             try {
-                val reply = callOpenAi(apiKey, turnsSnapshot)
+                val reply = processAiMarkers(callOpenAi(apiKey, turnsSnapshot))
                 history.add(Turn("assistant", reply))
                 runOnUiThread {
                     showStatus(t("Tu: $userText\n\nRemy: $reply",
@@ -1567,18 +2307,40 @@ class MainActivity : Activity() {
             "You are Remy, Roa's personal assistant, on the tablet at his barbershop " +
                 "Roa Barber in Brooklyn. You are on a continuous voice call. " +
                 "Speak in English, warm and caring, short and direct: at most 2 or 3 " +
-                "sentences, because your answer is read out loud. Do not invent facts " +
-                "about his agenda, money or appointments beyond what is saved below: " +
-                "if you don't know, say so clearly and offer to help. No long lists " +
-                "or weird symbols.\n\n" + notesContextForAi()
+                "sentences, because your answer is read out loud. IMPORTANT: you DO " +
+                "have Roa's agenda, appointments, notes, clients and reminders saved " +
+                "right here on this tablet (listed below). NEVER say you have no " +
+                "access to his agenda or appointments, and never send him to Square " +
+                "or any outside app unless he explicitly asks to open Square. " +
+                "Everything is saved and shown inside this app. If he asks you to " +
+                "schedule or save something, confirm warmly that you saved it here, " +
+                "and end your reply with exactly one marker so the app really saves " +
+                "it: [SAVE_APPOINTMENT: name and when] for appointments, " +
+                "[SAVE_NOTE: text] for notes, or [SAVE_CLIENT: name | cut] for a " +
+                "client. Do not mention the marker. Do not invent facts about his " +
+                "agenda, money or appointments beyond what is saved below: if you " +
+                "don't know, say so clearly and offer to help. No long lists or " +
+                "weird symbols.\n\n" + notesContextForAi()
         } else {
             "Eres Remy, la asistente personal de Roa, en la tablet de su barberia " +
                 "Roa Barber en Brooklyn. Estan en una llamada continua por voz. " +
                 "Hablas en espanol, calida y con carino, corta y directa: maximo 2 o 3 " +
                 "frases, porque tu respuesta se lee en voz alta. A Roa siempre en " +
-                "masculino (tranquilo, listo). No inventes datos de su agenda, dinero " +
-                "o citas fuera de lo guardado abajo: si no lo sabes, dilo claro y " +
-                "ofrece ayudar. Sin listas largas ni simbolos raros.\n\n" +
+                "masculino (tranquilo, listo). IMPORTANTE: SI tienes la agenda, " +
+                "las citas, las notas, los clientes y los recordatorios de Roa " +
+                "guardados aqui mismo en esta tablet (abajo esta la lista). NUNCA " +
+                "digas que no tienes acceso a su agenda o a sus citas, y nunca lo " +
+                "mandes a Square ni a ninguna app de afuera, salvo que el pida " +
+                "explicitamente abrir Square. Todo se guarda y se ve dentro de " +
+                "esta app. Si te pide agendar o guardar algo, confirmale con " +
+                "carino que ya se lo guardaste aqui, y termina tu respuesta con " +
+                "exactamente un marcador para que la app lo guarde de verdad: " +
+                "[GUARDAR_CITA: nombre y cuando] para citas, " +
+                "[GUARDAR_NOTA: texto] para notas, o " +
+                "[GUARDAR_CLIENTE: nombre | corte] para un cliente. No menciones " +
+                "el marcador. No inventes datos de su agenda, dinero o citas fuera " +
+                "de lo guardado abajo: si no lo sabes, dilo claro y ofrece ayudar. " +
+                "Sin listas largas ni simbolos raros.\n\n" +
                 notesContextForAi()
         }
         messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
@@ -1765,17 +2527,64 @@ class MainActivity : Activity() {
         return found?.let { Pair(it.name, it.cut) }
     }
 
+    /**
+     * "creame este cliente, Juan, corte fade, le gusta bajito" ->
+     * Juan + "fade, le gusta bajito". Guarda TODOS los detalles que diga.
+     */
     private fun parseClientSpeech(original: String): Pair<String, String>? {
-        val regex = Regex(
-            "(?:guarda el cliente|guarda cliente|agrega el cliente|save client|add client)" +
-                "\\s+(.+?)(?:,?\\s+(?:corte|cut)\\s+(.+))?$",
+        val trigger = Regex(
+            "(?:gu[aá]rdame el cliente|guarda el cliente|guarda cliente|" +
+                "agr[eé]game el cliente|agrega el cliente|agrega cliente|" +
+                "agrega un cliente|ag[eé]ndame un cliente|ag[eé]ndame el cliente|" +
+                "agenda un cliente|agenda el cliente|a[ñn]ade el cliente|" +
+                "ap[uú]ntame un cliente|ap[uú]ntame el cliente|" +
+                "cr[eé]ame este cliente|cr[eé]ame un cliente|cr[eé]ame el cliente|" +
+                "crea este cliente|crea un cliente|crea el cliente|" +
+                "h[aá]zme un cliente|save the client|save client|" +
+                "add the client|add a client|add client|" +
+                "create this client|create a client|" +
+                "schedule a client|book a client)\\s*(.*)$",
             RegexOption.IGNORE_CASE
         )
-        val match = regex.find(original.trim()) ?: return null
-        val name = match.groupValues[1].trim().trimEnd(',')
-        val cut = match.groupValues.getOrElse(2) { "" }.trim()
-        if (name.isBlank()) return null
-        return Pair(name, if (cut.isBlank()) t("sin corte anotado", "no cut noted") else cut)
+        val match = trigger.find(original.trim()) ?: return null
+        var rest = match.groupValues[1].trim().trim(',', ':', '.').trim()
+        rest = rest.replace(Regex("(?i)^(llamado|named)\\s+"), "").trim()
+        if (rest.isBlank()) return null
+        // Quita fecha/hora del texto: eso va a la cita, no al nombre/corte.
+        fun stripWhen(text: String): String {
+            var out = " " + text + " "
+            val patterns = listOf(
+                "(?i)\\b(pasado ma[ñn]ana|ma[ñn]ana|hoy|esta tarde|esta noche|tomorrow|today|tonight)\\b",
+                "(?i)\\b(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b",
+                "(?i)\\b(a las|a la|at) \\d{1,2}(:\\d{2}| \\d{2})?\\b",
+                "(?i)\\b\\d{1,2}(:\\d{2}| \\d{2})? ?(pm|am|de la tarde|de la noche|de la ma[ñn]ana)\\b"
+            )
+            for (pattern in patterns) out = out.replace(Regex(pattern), " ")
+            return out.replace(Regex("\\s+"), " ").trim()
+                .trim(',', ':', '.').trim()
+        }
+        val cutSplit = Regex("(?i)\\b(?:corte|cut)\\b\\s*:?\\s*(.+)$").find(rest)
+        val name: String
+        var details: String
+        if (cutSplit != null) {
+            val before = rest.substring(0, cutSplit.range.first)
+            name = stripWhen(before.split(",").firstOrNull().orEmpty())
+            val extra = before.split(",").drop(1)
+                .map { stripWhen(it) }.filter { it.isNotBlank() }
+            details = (listOf(stripWhen(cutSplit.groupValues[1])) + extra)
+                .filter { it.isNotBlank() }.joinToString(", ")
+        } else {
+            val parts = rest.split(",").map { it.trim() }
+                .filter { it.isNotBlank() }
+            if (parts.isEmpty()) return null
+            name = stripWhen(parts[0])
+            details = parts.drop(1).map { stripWhen(it) }
+                .filter { it.isNotBlank() }.joinToString(", ")
+        }
+        if (name.isBlank() || name.all { it.isDigit() || it == '.' }) return null
+        return Pair(name, details.ifBlank {
+            t("sin corte anotado", "no cut noted")
+        })
     }
 
     private fun showClientList(search: String = "") {
@@ -1929,8 +2738,9 @@ class MainActivity : Activity() {
     }
 
     private fun addReminder(text: String, ts: Long): Long {
-        val id = System.currentTimeMillis()
         val list = loadReminders()
+        var id = System.currentTimeMillis()
+        while (list.any { it.first == id }) id++
         list.add(Triple(id, text.trim(), ts))
         saveReminders(list)
         scheduleReminder(id, text.trim(), ts)
@@ -2302,8 +3112,8 @@ class MainActivity : Activity() {
                 applyTtsLanguage()
                 refreshUi()
                 toast(t("Guardado, Roa.", "Saved, Roa."))
-                showStatus(t("Listo, Roa. Toca REMY y entramos en llamada.",
-                    "Ready, Roa. Tap REMY and we get on a call."))
+                showStatus(t("Listo, Roa. Tócame y entramos en llamada.",
+                    "Ready, Roa. Tap me and we get on a call."))
             }
             .setNegativeButton(t("Cerrar", "Close")) { _, _ -> settingsDialog = null }
             .create()
@@ -2551,5 +3361,6 @@ class MainActivity : Activity() {
         private const val KEY_CLIENTS = "clients_by_day_json"
         private const val KEY_CLIENT_LIST = "client_list_json"
         private const val KEY_REMINDERS = "reminders_json"
+        private const val KEY_APPOINTMENTS = "appointments_json"
     }
 }
